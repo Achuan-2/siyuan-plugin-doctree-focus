@@ -1,402 +1,206 @@
-import {
-    Plugin,
-    showMessage,
-    confirm,
-    Dialog,
-    Menu,
-    openTab,
-    adaptHotkey,
-    getFrontend,
-    getBackend,
-    IModel,
-    Protyle,
-    openWindow,
-    IOperation,
-    Constants,
-    openMobileFileById,
-    lockScreen,
-    ICard,
-    ICardData
-} from "siyuan";
-
-import { appendBlock, deleteBlock, setBlockAttrs, getBlockAttrs, pushMsg, pushErrMsg, sql, renderSprig, getChildBlocks, insertBlock, renameDocByID, prependBlock, updateBlock, createDocWithMd, getDoc, getBlockKramdown, getBlockDOM } from "./api";
+import { fetchSyncPost, Plugin } from "siyuan";
 import "@/index.scss";
-
-import SettingExample from "@/setting-example.svelte";
-
-import { SettingUtils } from "./libs/setting-utils";
-import { svelteDialog } from "./libs/dialog";
+import { focusVirtualTree, getVirtualTree } from "./virtual-tree";
 
 const STORAGE_NAME = "config";
+const TREE_PANEL = ".file-tree.sy__file";
+const NOTEBOOK_PREFIX = "notebook:";
+
+interface FocusTarget {
+    id: string;
+    notebook: boolean;
+    notebookId?: string;
+}
+
+interface TreeMenuDetail {
+    menu: { addItem(item: { icon: string; label: string; click: () => void }): void };
+    elements: NodeListOf<HTMLElement>;
+    items?: { id: string; notebookId: string }[];
+    type: string;
+}
 
 export default class DocTreeFocusPlugin extends Plugin {
+    private revision = 0;
+    private unfocus?: () => void;
+    private saveQueue = Promise.resolve();
 
-    private settingUtils: SettingUtils;
-    private currentFocusedDocId: string = null;
-
-    async onload() {
-        // Add CSS style for hiding non-focused documents
-        const style = document.createElement("style");
-        style.id = "doctree-focus-style";
-        style.innerHTML = `
-            .file-tree.sy__file .doctree-hidden {
-                display: none !important;
-            }
-
-            /* Reset toggle padding for focused document and its children */
-            .file-tree.sy__file li[data-node-id].doctree-focused>.b3-list-item__toggle {
-                padding-left: 0 !important;
-            }
-            /* Set incremental padding for nested levels */
-            .file-tree.sy__file li[data-node-id].doctree-focused + ul > li> .b3-list-item__toggle {
-                padding-left: 18px !important;
-            }
-            .file-tree.sy__file li[data-node-id].doctree-focused + ul > li + ul > li> .b3-list-item__toggle {
-                padding-left: 36px !important;
-            }
-            .file-tree.sy__file li[data-node-id].doctree-focused + ul > li + ul > li + ul > li> .b3-list-item__toggle {
-                padding-left: 54px !important;
-            }
-            .file-tree.sy__file li[data-node-id].doctree-focused + ul > li + ul > li + ul > li + ul > li > .b3-list-item__toggle {
-                padding-left: 72px !important;
-            }
-            .file-tree.sy__file li[data-node-id].doctree-focused + ul > li + ul > li + ul > li + ul > li + ul > li > .b3-list-item__toggle {
-                padding-left: 90px !important;
-            }
-            .file-tree.sy__file li[data-node-id].doctree-focused + ul > li + ul > li + ul > li + ul > li + ul > li + ul > li > .b3-list-item__toggle {
-                padding-left: 108px !important;
-            }
-            .file-tree.sy__file li[data-node-id].doctree-focused + ul > li + ul > li + ul > li + ul > li + ul > li + ul > li + ul > li > .b3-list-item__toggle {
-                padding-left: 126px !important;
-            }
-            .file-tree.sy__file li[data-node-id].doctree-focused + ul > li + ul > li + ul > li + ul > li + ul > li + ul > li + ul > li + ul > li > .b3-list-item__toggle {
-                padding-left: 144px !important;
-            }
-            .file-tree.sy__file li[data-node-id].doctree-focused + ul > li + ul > li + ul > li + ul > li + ul > li + ul > li + ul > li + ul > li + ul > li > .b3-list-item__toggle {
-                padding-left: 162px !important;
-            }
-            [data-type="exit-focus"] {
-                margin-right: 4px;
-                color: var(--b3-theme-primary);
-            }
-            [data-type="exit-focus"]:hover {
-                color: var(--b3-theme-on-surface);
-            }
-            
-            /* Hide focus, collapse and more buttons when in focus mode */
-            .doctree-focus-active [data-type="focus"],
-            .doctree-focus-active [data-type="collapse"],
-            .doctree-focus-active [data-type="more"] {
-                display: none !important;
-            }
-
-
-
-        `;
-        document.head.appendChild(style);
-
-        // Register event listener for document tree right-click menu
-        this.eventBus.on("open-menu-doctree", this.addDocFocusButton.bind(this));
-
-
-
-
+    onload() {
+        this.eventBus.on("open-menu-doctree", this.addFocusAction);
     }
 
     async onLayoutReady() {
-        // Initialize any required settings
-        // Load saved focus state
-        await this.loadFocusState();
-    }
+        const revision = this.revision;
+        try {
+            const data = await this.loadData(STORAGE_NAME);
+            const saved = data?.focusedDocId;
+            if (typeof saved !== "string" || !saved || revision !== this.revision) return;
 
-    async onunload() {
-        console.log("onunload");
-        // Remove the style element when plugin is unloaded
-        const styleElement = document.getElementById("doctree-focus-style");
-        if (styleElement) {
-            styleElement.remove();
+            const notebook = saved.startsWith(NOTEBOOK_PREFIX);
+            const id = notebook ? saved.slice(NOTEBOOK_PREFIX.length) : saved;
+            if (!id || id === "null") return;
+
+            const target = { id, notebook };
+            const panel = await this.waitForTree(target);
+            if (panel && revision === this.revision) await this.focus(target, panel);
+        } catch (error) {
+            console.error("Failed to restore document tree focus", error);
         }
-        // Remove focus if active
-        this.exitFocusMode();
     }
 
-    uninstall() {
-        console.log("uninstall");
+    onunload() {
+        this.eventBus.off("open-menu-doctree", this.addFocusAction);
+        this.revision++;
+        this.unfocus?.();
     }
 
-    // Add focus option to the document tree right-click menu
-    private async addDocFocusButton({ detail }: any) {
-        const elements = detail.elements;
-        if (!elements || !elements.length) {
-            return;
-        }
+    private addFocusAction = ({ detail }: { detail: TreeMenuDetail }) => {
+        const row = detail.elements?.[0];
+        const item = detail.items?.[0];
+        const notebook = detail.type === "notebook" || row?.dataset.type === "navigation-root";
+        const id = notebook
+            ? item?.notebookId || row?.closest<HTMLElement>("ul[data-url]")?.dataset.url
+            : item?.id || row?.dataset.nodeId;
+        const panel = row?.closest<HTMLElement>(TREE_PANEL) || document.querySelector<HTMLElement>(TREE_PANEL);
+        if (!id || !panel) return;
 
-        // Get the first selected element
-        const element = elements[0];
-
-        // Check if it's a notebook or a document
-        const isNotebook = element.getAttribute("data-type") === "navigation-root";
-        const docId = element.getAttribute("data-node-id");
-
-        // Add focus option to the menu for both notebooks and documents
+        const target = { id, notebook, notebookId: item?.notebookId };
         detail.menu.addItem({
             icon: "iconFocus",
             label: this.i18n.focus,
             click: () => {
-                if (isNotebook) {
-                    this.focusOnNotebook(element);
-                } else if (docId) {
-                    this.focusOnDocument(docId, element);
-                }
+                void this.focus(target, panel, row, true).catch(error => {
+                    console.error("Failed to focus the document tree", error);
+                });
+            },
+        });
+    };
+
+    private async focus(target: FocusTarget, panel: HTMLElement, row?: HTMLElement, save = false) {
+        const revision = ++this.revision;
+        const tree = getVirtualTree(panel);
+        let clearTree: () => void;
+
+        if (tree) {
+            let notebookId = target.notebook ? target.id : target.notebookId;
+            if (!notebookId) {
+                const response = await fetchSyncPost("/api/filetree/getPathByID", { id: target.id });
+                if (response.code !== 0) return;
+                notebookId = response.data?.notebook;
             }
-        });
-    }
+            if (!notebookId || revision !== this.revision) return;
 
-    // New method to focus on notebook
-    private async focusOnNotebook(notebookElement: HTMLElement) {
-        // Store the current focused element
-        this.currentFocusedDocId = "notebook:" + notebookElement.parentElement.getAttribute("data-url");
-
-        // Get the parent UL which contains all notebooks
-        const notebookParent = notebookElement.parentElement;
-
-        // Get all notebook ul elements in the file tree
-        const allNotebookUls = document.querySelectorAll(".file-tree.sy__file ul[data-url]");
-
-        // Mark all notebook ULs as hidden except the one that belongs to the selected notebook
-        allNotebookUls.forEach(el => {
-            // Check if this is the UL of the selected notebook
-            if (el.getAttribute("data-url") !== notebookElement.getAttribute("data-url")) {
-                el.classList.add("doctree-hidden");
+            let item = tree.findItem(notebookId, target.id);
+            if (!item && !target.notebook) {
+                await tree.locate(notebookId, target.id, { select: false, scroll: false });
+                item = tree.findItem(notebookId, target.id);
             }
-        });
+            if (!item || item.unavailable || revision !== this.revision || !panel.isConnected) return;
 
-        // Make sure the notebooks list itself remains visible
-        if (notebookParent) {
-            notebookParent.classList.remove("doctree-hidden");
-        }
-
-        // Mark the selected notebook as focused
-        notebookElement.classList.add("doctree-focused");
-
-        // Add doctree-focus-active class to the file tree to hide specific buttons
-        const fileTree = document.querySelector('.file-tree.sy__file');
-        if (fileTree) {
-            fileTree.classList.add('doctree-focus-active');
-        }
-
-        // Add exit focus button
-        this.addExitFocusButton();
-
-        // Save the focused notebook ID to persistent storage
-        await this.saveData(STORAGE_NAME, { focusedDocId: this.currentFocusedDocId });
-
-        // Show success message
-        // showMessage(this.i18n.focusEnabled, 3000);
-    }
-
-    private async loadFocusState() {
-        const savedData = await this.loadData(STORAGE_NAME);
-        console.log("Saved data", savedData);
-        if (savedData && savedData.focusedDocId) {
-            // Check if the saved focus is for a notebook or document
-            const isNotebook = savedData.focusedDocId.startsWith("notebook:");
-
-            if (isNotebook) {
-                // Handle notebook focus restoration
-                const notebookUrl = savedData.focusedDocId.substring("notebook:".length);
-                await this.waitForElement(`.file-tree.sy__file ul[data-url="${notebookUrl}"]`);
-
-                const notebookElement = document.querySelector(`.file-tree.sy__file ul[data-url="${notebookUrl}"]>li[data-type="navigation-root"]`);
-                if (notebookElement) {
-                    this.focusOnNotebook(notebookElement as HTMLElement);
-                }
-            } else {
-                // Handle document focus restoration (existing code)
-                await this.waitForElement(`.file-tree.sy__file li[data-node-id="${savedData.focusedDocId}"]`);
-                const docElement = document.querySelector(`.file-tree.sy__file li[data-node-id="${savedData.focusedDocId}"]`);
-                if (docElement) {
-                    this.focusOnDocument(savedData.focusedDocId, docElement as HTMLElement);
-                }
-            }
-        }
-    }
-
-    /**
-     * Helper function to wait for an element to appear in the DOM
-     * @param selector CSS selector of the element to wait for
-     * @param timeout Optional timeout in milliseconds (default: 10000)
-     * @returns Promise that resolves when the element is found
-     */
-    private waitForElement(selector: string, timeout: number = 10000): Promise<Element> {
-        return new Promise((resolve, reject) => {
-            // Check if element already exists
-            const element = document.querySelector(selector);
-            if (element) {
-                return resolve(element);
-            }
-
-            // Set a timeout for rejection
-            const timeoutId = setTimeout(() => {
-                observer.disconnect();
-                reject(new Error(`Element ${selector} not found within ${timeout}ms`));
-            }, timeout);
-
-            // Create a mutation observer to watch for DOM changes
-            const observer = new MutationObserver((mutations) => {
-                const element = document.querySelector(selector);
-                if (element) {
-                    observer.disconnect();
-                    clearTimeout(timeoutId);
-                    resolve(element);
-                }
-            });
-
-            // Start observing the document
-            observer.observe(document.body, {
-                childList: true,
-                subtree: true
-            });
-        });
-    }
-
-    private async focusOnDocument(docId: string, docElement: HTMLElement) {
-        const focusedElements = document.querySelectorAll(".file-tree.sy__file li.doctree-focused");
-        focusedElements.forEach(el => {
-            el.classList.remove("doctree-focused");
-        });
-
-        // Store the current focused document ID
-        this.currentFocusedDocId = docId;
-
-        // Get all document elements in the file tree
-        const allDocElements = document.querySelectorAll(".file-tree .b3-list-item");
-
-        // Mark all documents as hidden
-        allDocElements.forEach(el => {
-            el.classList.add("doctree-hidden");
-        });
-
-        // Show the selected document and mark it as focused
-        docElement.classList.remove("doctree-hidden");
-        docElement.classList.add("doctree-focused");
-
-        // Change tooltip direction for more-file and new buttons in focused document
-        const moreFileBtn = docElement.querySelector('[data-type="more-file"]');
-        const newBtn = docElement.querySelector('[data-type="new"]');
-        const popoverBtn = docElement.querySelector('span.popover__block.counter');
-
-        if (moreFileBtn && moreFileBtn.classList.contains('b3-tooltips__nw')) {
-            moreFileBtn.classList.remove('b3-tooltips__nw');
-            moreFileBtn.classList.add('b3-tooltips__w');
-        }
-
-        if (newBtn && newBtn.classList.contains('b3-tooltips__nw')) {
-            newBtn.classList.remove('b3-tooltips__nw');
-            newBtn.classList.add('b3-tooltips__w');
-        }
-        if (popoverBtn && popoverBtn.classList.contains('b3-tooltips__nw')) {
-            popoverBtn.classList.remove('b3-tooltips__nw');
-            popoverBtn.classList.add('b3-tooltips__w');
-        }
-
-        // Show all child documents
-        const childDocs = Array.from(docElement.nextElementSibling?.querySelectorAll(".b3-list-item") || []);
-        childDocs.forEach(el => {
-            el.classList.remove("doctree-hidden");
-        });
-
-        // Add doctree-focus-active class to the file tree to hide specific buttons
-        const fileTree = document.querySelector('.file-tree.sy__file');
-        if (fileTree) {
-            fileTree.classList.add('doctree-focus-active');
-        }
-
-        // Add exit focus button
-        this.addExitFocusButton();
-
-        // Save the focused document ID to persistent storage
-        await this.saveData(STORAGE_NAME, { focusedDocId: docId });
-
-        // Show success message
-        // showMessage(this.i18n.focusEnabled, 3000);
-    }
-
-    private addExitFocusButton() {
-        // Find the document's icon container
-        const docIconContainer = document.querySelector(`.file-tree.sy__file > .block__icons`);
-        if (!docIconContainer) return;
-
-        // Check if the exit focus button already exists
-        if (docIconContainer.querySelector('[data-type="exit-focus"]')) return;
-
-        // Create the exit focus button
-        const exitButton = document.createElement("span");
-        exitButton.setAttribute("data-type", "exit-focus");
-        exitButton.className = "block__icon b3-tooltips b3-tooltips__sw";
-        exitButton.innerHTML = '<svg class="icon"><use xlink:href="#iconBack"></use></svg>';
-        exitButton.setAttribute("aria-label", this.i18n.exitFocus);
-
-        // Add click event listener to exit focus mode
-        exitButton.addEventListener("click", () => {
-            this.exitFocusMode();
-        });
-
-        // Insert the button after the block__logo
-        const logoElement = docIconContainer.querySelector('.block__logo');
-        if (logoElement) {
-            logoElement.insertAdjacentElement('afterend', exitButton);
+            this.unfocus?.();
+            clearTree = focusVirtualTree(tree, item, panel);
+            panel.classList.add("doctree-focus-virtual");
         } else {
-            // Fall back to prepending if logo not found
-            docIconContainer.prepend(exitButton);
+            const focusRow = row && panel.contains(row) ? row : this.findLegacyRow(panel, target);
+            if (!focusRow) return;
+
+            this.unfocus?.();
+            clearTree = this.focusLegacyTree(panel, focusRow, target.notebook);
         }
+
+        panel.classList.add("doctree-focus-active");
+        const button = this.addExitButton(panel);
+        this.unfocus = () => {
+            button?.remove();
+            panel.classList.remove("doctree-focus-active", "doctree-focus-virtual");
+            clearTree();
+            this.unfocus = undefined;
+        };
+
+        if (save) this.saveFocus(target.notebook ? NOTEBOOK_PREFIX + target.id : target.id);
     }
 
-    private async exitFocusMode() {
-        if (!this.currentFocusedDocId) return;
+    private findLegacyRow(panel: HTMLElement, target: FocusTarget) {
+        const id = CSS.escape(target.id);
+        return panel.querySelector<HTMLElement>(target.notebook
+            ? `ul[data-url="${id}"] > li[data-type="navigation-root"]`
+            : `li[data-node-id="${id}"]`);
+    }
 
-        // Remove hidden class from all elements in the file tree - both notebooks and documents
-        const allElements = document.querySelectorAll(".file-tree.sy__file li.doctree-hidden");
-        allElements.forEach(el => {
-            el.classList.remove("doctree-hidden");
-        });
-        const focusedElements = document.querySelectorAll(".file-tree.sy__file li.doctree-focused");
-        focusedElements.forEach(el => {
-            el.classList.remove("doctree-focused");
-        });
-        const allNotebooks = document.querySelectorAll(".file-tree.sy__file ul[data-url].doctree-hidden");
-        allNotebooks.forEach(el => {
-            el.classList.remove("doctree-hidden");
-        
-            el.classList.remove("doctree-focused");
-        });
-        const focusedNotebooks = document.querySelectorAll(".file-tree.sy__file ul[data-url].doctree-focused");
-        focusedNotebooks.forEach(el => {
-            el.classList.remove("doctree-focused");
-        });
-            
+    private waitForTree(target: FocusTarget): Promise<HTMLElement | undefined> {
+        const find = () => {
+            const panel = document.querySelector<HTMLElement>(TREE_PANEL);
+            if (!panel) return;
+            const tree = getVirtualTree(panel);
+            if (tree ? tree.model.roots.length : this.findLegacyRow(panel, target)) return panel;
+        };
+        const panel = find();
+        if (panel) return Promise.resolve(panel);
 
+        return new Promise(resolve => {
+            const observer = new MutationObserver(() => {
+                const treePanel = find();
+                if (treePanel) finish(treePanel);
+            });
+            const timeout = window.setTimeout(() => finish(), 10000);
+            const finish = (treePanel?: HTMLElement) => {
+                observer.disconnect();
+                window.clearTimeout(timeout);
+                resolve(treePanel);
+            };
+            observer.observe(document.body, { childList: true, subtree: true });
+        });
+    }
 
-        // Remove doctree-focus-active class from the file tree to show the buttons again
-        const fileTree = document.querySelector('.file-tree.sy__file');
-        if (fileTree) {
-            fileTree.classList.remove('doctree-focus-active');
+    private focusLegacyTree(panel: HTMLElement, row: HTMLElement, notebook: boolean): () => void {
+        if (notebook) {
+            panel.querySelectorAll("ul[data-url]").forEach(list => {
+                list.classList.toggle("doctree-hidden", list !== row.parentElement);
+            });
+        } else {
+            const children = row.nextElementSibling;
+            panel.querySelectorAll(".b3-list-item").forEach(item => {
+                const isChild = children?.matches("ul") && children.contains(item);
+                item.classList.toggle("doctree-hidden", item !== row && !isChild);
+            });
         }
+        row.classList.add("doctree-focused");
+        const tooltips = row.querySelectorAll(
+            '[data-type="more-file"].b3-tooltips__nw, [data-type="new"].b3-tooltips__nw, .counter.b3-tooltips__nw'
+        );
+        if (!notebook) tooltips.forEach(tip => tip.classList.replace("b3-tooltips__nw", "b3-tooltips__w"));
 
-        // Find and remove the exit focus button from the document's icon container
-        const docIconContainer = document.querySelector(`.file-tree.sy__file > .block__icons`);
-        if (docIconContainer) {
-            const exitButton = docIconContainer.querySelector('[data-type="exit-focus"]');
-            if (exitButton) exitButton.remove();
-        }
+        return () => {
+            panel.querySelectorAll(".doctree-hidden").forEach(item => item.classList.remove("doctree-hidden"));
+            row.classList.remove("doctree-focused");
+            if (!notebook) tooltips.forEach(tip => tip.classList.replace("b3-tooltips__w", "b3-tooltips__nw"));
+        };
+    }
 
-        // Clear the focused document ID
-        this.currentFocusedDocId = null;
+    private addExitButton(panel: HTMLElement) {
+        const toolbar = panel.querySelector(":scope > .block__icons");
+        if (!toolbar) return;
 
-        // Clear the saved focus state
-        await this.saveData(STORAGE_NAME, { focusedDocId: null });
+        const button = document.createElement("button");
+        button.type = "button";
+        button.dataset.type = "exit-focus";
+        button.className = "block__icon b3-tooltips b3-tooltips__sw";
+        button.innerHTML = '<svg><use xlink:href="#iconBack"></use></svg>';
+        button.setAttribute("aria-label", this.i18n.exitFocus);
+        button.addEventListener("click", () => {
+            this.revision++;
+            this.unfocus?.();
+            this.saveFocus(null);
+        });
 
-        // Show success message
-        // showMessage(this.i18n.focusDisabled, 3000);
+        const logo = toolbar.querySelector(".block__logo");
+        if (logo) logo.after(button);
+        else toolbar.prepend(button);
+        return button;
+    }
+
+    private saveFocus(focusedDocId: string | null) {
+        this.saveQueue = this.saveQueue.then(() => this.saveData(STORAGE_NAME, { focusedDocId })).catch(error => {
+            console.error("Failed to save document tree focus", error);
+        });
     }
 }
