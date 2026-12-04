@@ -2,7 +2,7 @@
   "name": "siyuan-plugin-doctree-focus",
   "author": "Achuan-2",
   "url": "https://github.com/Achuan-2/siyuan-plugin-doctree-focus",
-  "version": "0.0.3",
+  "version": "0.0.4",
   "minAppVersion": "3.0.12",
   "backends": [
     "windows",
@@ -20,20 +20,21 @@
     "desktop-window"
   ],
   "displayName": {
-    "en_US": "siyuan-plugin-doctree-focus",
+    "default": "siyuan-plugin-doctree-focus",
     "zh_CN": "文档树聚焦"
   },
   "description": {
-    "en_US": "Focus on the document tree",
+    "default": "Focus on the document tree",
     "zh_CN": "聚焦文档树"
   },
   "readme": {
-    "en_US": "README.md",
+    "default": "README.md",
     "zh_CN": "README_zh_CN.md"
   },
   "funding": {
     "custom": [
-      "https://www.yuque.com/achuan-2"
+      "https://pancake.waffo.ai/store/achuan-2-fdbho4ye/product/PROD_3F7Aa7c2NQlz9KmxcgxjQ7?type=onetime&currency=USD",
+      "https://fastly.jsdelivr.net/gh/Achuan-2/PicBed/assets/20241128221208-2024-11-28.png"
     ]
   },
   "keywords": [
