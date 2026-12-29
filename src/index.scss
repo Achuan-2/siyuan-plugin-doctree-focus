@@ -35,7 +35,7 @@
     }
 
     &.doctree-focus-virtual {
-        > .file-tree__pins,
+        .file-tree__pins,
         > ul {
             display: none !important;
         }
