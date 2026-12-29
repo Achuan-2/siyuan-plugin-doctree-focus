@@ -18,7 +18,7 @@ interface TreeModel {
 
 interface TreeController {
     model: TreeModel;
-    options: { element: HTMLElement };
+    options: { element: HTMLElement; scrollElement?: HTMLElement };
     findItem(notebookId: string, id: string): TreeItem | undefined;
     locate(notebookId: string, id: string, options: { select: boolean; scroll: boolean }): Promise<HTMLElement | undefined>;
     select(key: string, options?: { scroll?: boolean; range?: boolean; toggle?: boolean }, userAction?: boolean): Promise<void>;
@@ -35,12 +35,12 @@ const desktopAPI = siyuan as typeof siyuan & {
 
 export function getVirtualTree(panel: HTMLElement): TreeController | undefined {
     return desktopAPI.getAllModels?.().files.find(({ docTree }) =>
-        docTree?.model && docTree.options?.element.parentElement === panel)?.docTree;
+        docTree?.model && panel.contains(docTree.options?.element))?.docTree;
 }
 
 export function focusVirtualTree(tree: TreeController, target: TreeItem, panel: HTMLElement): () => void {
     const { model } = tree;
-    const viewport = tree.options.element;
+    const viewport = tree.options.scrollElement ?? tree.options.element;
     const originalProject = model.project;
     const originalSelect = tree.select;
     const previousScrollTop = viewport.scrollTop;

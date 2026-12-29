@@ -1,4 +1,4 @@
-import { fetchSyncPost, Plugin } from "siyuan";
+import { fetchSyncPost, type IProtyle, Plugin } from "siyuan";
 import "@/index.scss";
 import { focusVirtualTree, getVirtualTree } from "./virtual-tree";
 
@@ -12,11 +12,30 @@ interface FocusTarget {
     notebookId?: string;
 }
 
+interface TreeSelection {
+    id: string;
+    notebookId: string;
+}
+
+interface FileTree {
+    element: HTMLElement;
+    getSelectedItems?: () => TreeSelection[];
+}
+
 interface TreeMenuDetail {
     menu: { addItem(item: { icon: string; label: string; click: () => void }): void };
     elements: NodeListOf<HTMLElement>;
-    items?: { id: string; notebookId: string }[];
+    items?: TreeSelection[];
     type: string;
+}
+
+function treeTarget(row?: HTMLElement, item?: TreeSelection, type?: string): FocusTarget | undefined {
+    const notebook = type === "notebook" || row?.dataset.type === "navigation-root"
+        || !!item?.notebookId && item.id === item.notebookId;
+    const id = notebook
+        ? item?.notebookId || row?.closest<HTMLElement>("ul[data-url]")?.dataset.url
+        : item?.id || row?.dataset.nodeId;
+    if (id) return { id, notebook, notebookId: item?.notebookId };
 }
 
 export default class DocTreeFocusPlugin extends Plugin {
@@ -26,6 +45,28 @@ export default class DocTreeFocusPlugin extends Plugin {
 
     onload() {
         this.eventBus.on("open-menu-doctree", this.addFocusAction);
+        this.addCommand({
+            langKey: "focus",
+            hotkey: "",
+            fileTreeCallback: (files: FileTree) => {
+                const panel = files?.element?.closest<HTMLElement>(TREE_PANEL);
+                if (!panel?.isConnected) return;
+
+                // A virtual tree can have a selection even when its rows are not mounted.
+                const items = files.getSelectedItems?.();
+                const rows = items ? undefined : files.element.querySelectorAll<HTMLElement>("li.b3-list-item--focus");
+                if ((items ?? rows).length !== 1) return;
+                const target = treeTarget(rows?.[0], items?.[0]);
+                if (target) this.focusAndSave(target, panel, rows?.[0]);
+            },
+            editorCallback: (editor: IProtyle) => {
+                const id = editor?.block?.rootID;
+                if (!id || editor.element?.isConnected === false) return;
+                const panels = document.querySelectorAll<HTMLElement>(TREE_PANEL);
+                if (panels.length !== 1) return;
+                this.focusAndSave({ id, notebook: false, notebookId: editor.notebookId }, panels[0]);
+            },
+        });
     }
 
     async onLayoutReady() {
@@ -55,25 +96,22 @@ export default class DocTreeFocusPlugin extends Plugin {
 
     private addFocusAction = ({ detail }: { detail: TreeMenuDetail }) => {
         const row = detail.elements?.[0];
-        const item = detail.items?.[0];
-        const notebook = detail.type === "notebook" || row?.dataset.type === "navigation-root";
-        const id = notebook
-            ? item?.notebookId || row?.closest<HTMLElement>("ul[data-url]")?.dataset.url
-            : item?.id || row?.dataset.nodeId;
+        const target = treeTarget(row, detail.items?.[0], detail.type);
         const panel = row?.closest<HTMLElement>(TREE_PANEL) || document.querySelector<HTMLElement>(TREE_PANEL);
-        if (!id || !panel) return;
+        if (!target || !panel) return;
 
-        const target = { id, notebook, notebookId: item?.notebookId };
         detail.menu.addItem({
             icon: "iconFocus",
             label: this.i18n.focus,
-            click: () => {
-                void this.focus(target, panel, row, true).catch(error => {
-                    console.error("Failed to focus the document tree", error);
-                });
-            },
+            click: () => this.focusAndSave(target, panel, row),
         });
     };
+
+    private focusAndSave(target: FocusTarget, panel: HTMLElement, row?: HTMLElement) {
+        void this.focus(target, panel, row, true).catch(error => {
+            console.error("Failed to focus the document tree", error);
+        });
+    }
 
     private async focus(target: FocusTarget, panel: HTMLElement, row?: HTMLElement, save = false) {
         const revision = ++this.revision;
